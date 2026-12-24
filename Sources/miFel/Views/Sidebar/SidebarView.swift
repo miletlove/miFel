@@ -3,17 +3,17 @@ import SwiftUI
 
 struct SidebarView: View {
     @Environment(AppState.self) private var appState
+    @State private var hoveredDestination: SidebarDestination?
 
     var body: some View {
         VStack(spacing: 0) {
-            // NeoRead-style clean brand header + primary action button
             HStack(spacing: 8) {
-                HStack(spacing: 6) {
+                HStack(spacing: 7) {
                     Circle()
                         .fill(MiFelTheme.accent)
                         .frame(width: 8, height: 8)
                     Text("miFel")
-                        .font(.system(size: 14, weight: .bold))
+                        .font(.system(size: 14.5, weight: .bold))
                         .tracking(-0.3)
                         .foregroundStyle(.primary)
                 }
@@ -29,13 +29,14 @@ struct SidebarView: View {
                     }
                     .foregroundStyle(MiFelTheme.brandInkForeground)
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
+                    .padding(.vertical, 5.5)
                     .background(
                         RoundedRectangle(cornerRadius: 7, style: .continuous)
                             .fill(MiFelTheme.brandInk)
                     )
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("新建随记")
                 .help("新建随记 (⌘N)")
             }
             .padding(.horizontal, 14)
@@ -60,6 +61,12 @@ struct SidebarView: View {
                             icon: "doc.text",
                             count: appState.entries.count,
                             destination: .allEntries
+                        )
+                        navItem(
+                            title: "收藏",
+                            icon: "star",
+                            count: appState.pinnedCount,
+                            destination: .pinned
                         )
                         navItem(
                             title: "语音与图片",
@@ -94,19 +101,23 @@ struct SidebarView: View {
                 .padding(.bottom, 16)
             }
         }
-        .frame(minWidth: 215, idealWidth: 232, maxWidth: 268)
-        .background(MiFelTheme.sidebarSurface)
+        .frame(minWidth: 218, idealWidth: 234, maxWidth: 270)
+        .background(.ultraThinMaterial)
     }
 
     private func navItem(title: String, icon: String, count: Int, destination: SidebarDestination) -> some View {
         let isSelected = appState.selectedDestination == destination && !appState.isSearching
+        let isHovered = hoveredDestination == destination && !isSelected
+
         return Button {
-            appState.selectDestination(destination)
+            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                appState.selectDestination(destination)
+            }
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: icon)
                     .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
-                    .foregroundStyle(isSelected ? MiFelTheme.brandInkForeground : .secondary)
+                    .foregroundStyle(isSelected ? MiFelTheme.brandInkForeground : (destination == .pinned && count > 0 ? MiFelTheme.accent : .secondary))
                     .frame(width: 16)
                 Text(title)
                     .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
@@ -123,10 +134,13 @@ struct SidebarView: View {
             .padding(.vertical, 6.5)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(isSelected ? MiFelTheme.brandInk : .clear)
+                    .fill(isSelected ? MiFelTheme.brandInk : (isHovered ? MiFelTheme.hoverSurface : .clear))
             )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { hovering in
+            hoveredDestination = hovering ? destination : (hoveredDestination == destination ? nil : hoveredDestination)
+        }
     }
 }

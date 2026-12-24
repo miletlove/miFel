@@ -3,19 +3,22 @@ import MiFelCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Dedicated full-canvas editorial editor inspired by NeoRead's clean workbench.
-/// Used both for creating a new entry (including on empty days) and editing an existing entry.
+/// Dedicated full-canvas editorial editor with Apple HIG craftsmanship
+/// and a floating frosted capsule studio bar.
 struct EntryEditorView: View {
     @Environment(AppState.self) private var appState
     let session: EditorSession
 
     @State private var text: String = ""
     @State private var manualTagsInput: String = ""
+    @State private var isPinned: Bool = false
+    @State private var selectedMood: String? = nil
     @State private var keepExistingAudio: Bool = true
     @State private var pendingAudio: PendingAudioClip?
     @State private var keptImages: [ImageAttachment] = []
     @State private var pendingImages: [PendingImageClip] = []
     @State private var isDropTargeted: Bool = false
+    @State private var showDiscardAlert: Bool = false
     @FocusState private var isEditorFocused: Bool
 
     private var existingEntry: Entry? {
@@ -42,6 +45,22 @@ struct EntryEditorView: View {
             || !pendingImages.isEmpty
     }
 
+    private var hasUnsavedChanges: Bool {
+        switch session {
+        case .newEntry:
+            return canSave
+        case .editEntry(let original):
+            return text != original.text
+                || manualTagsInput != original.manualTags.joined(separator: " ")
+                || isPinned != original.isPinned
+                || selectedMood != original.mood
+                || pendingAudio != nil
+                || !pendingImages.isEmpty
+                || keptImages != original.images
+                || (original.audio != nil && !keepExistingAudio)
+        }
+    }
+
     private var hasAnyEntriesInCurrentView: Bool {
         !appState.visibleEntries.isEmpty
     }
@@ -52,56 +71,64 @@ struct EntryEditorView: View {
 
             Divider().overlay(MiFelTheme.subtleBorder)
 
-            // Full-height distraction-free writing canvas
-            VStack(alignment: .leading, spacing: 0) {
-                ZStack(alignment: .topLeading) {
-                    if text.isEmpty {
-                        Text(hasAudioAttached
-                             ? "为这段语音写一句简短描述，或补充更多想法…"
-                             : "写下此刻的想法、计划或随记…\n\n支持直接输入 #标签 自动归类，拖入图片，或按 ⌘R 录制语音。")
-                            .font(.system(size: 15.5))
-                            .lineSpacing(7)
-                            .foregroundStyle(.tertiary)
-                            .padding(.top, 20)
-                            .padding(.horizontal, 28)
-                            .allowsHitTesting(false)
-                    }
-
-                    TextEditor(text: $text)
-                        .font(.system(size: 15.5))
-                        .lineSpacing(7)
-                        .scrollContentBackground(.hidden)
+            ZStack(alignment: .bottom) {
+                VStack(alignment: .leading, spacing: 0) {
+                    moodPickerStrip
+                        .padding(.horizontal, 28)
                         .padding(.top, 14)
-                        .padding(.horizontal, 24)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .focused($isEditorFocused)
+
+                    ZStack(alignment: .topLeading) {
+                        if text.isEmpty {
+                            Text(hasAudioAttached
+                                 ? "为这段语音写一句简短描述，或补充更多想法…"
+                                 : "写下此刻的想法、计划或随记…\n\n支持输入 #标签 自动归类，拖入或粘贴图片，按 ⌘R 录制语音。")
+                                .font(.system(size: 15.5))
+                                .lineSpacing(7.5)
+                                .foregroundStyle(.tertiary)
+                                .padding(.top, 16)
+                                .padding(.horizontal, 28)
+                                .allowsHitTesting(false)
+                        }
+
+                        TextEditor(text: $text)
+                            .font(.system(size: 15.5))
+                            .lineSpacing(7.5)
+                            .scrollContentBackground(.hidden)
+                            .padding(.top, 10)
+                            .padding(.horizontal, 24)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .focused($isEditorFocused)
+                    }
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        if appState.audioRecorder.isRecording {
+                            recordingStudioBar
+                        }
+
+                        if let clip = pendingAudio {
+                            pendingAudioBar(clip)
+                        } else if let existingAudio = existingEntry?.audio, keepExistingAudio {
+                            existingAudioBar(existingAudio)
+                        }
+
+                        if appState.audioRecorder.permissionDenied {
+                            micPermissionNotice
+                        }
+
+                        if !keptImages.isEmpty || !pendingImages.isEmpty {
+                            attachmentsGallery
+                        }
+                    }
+                    .padding(.horizontal, 28)
+                    .padding(.bottom, 76) // Clear space for floating frosted studio capsule
                 }
+                .frame(maxWidth: 780, maxHeight: .infinity)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                // Live recording studio bar / attached audio / attached images docked cleanly above footer
-                VStack(alignment: .leading, spacing: 10) {
-                    if appState.audioRecorder.isRecording {
-                        recordingStudioBar
-                    }
-
-                    if let clip = pendingAudio {
-                        pendingAudioBar(clip)
-                    } else if let existingAudio = existingEntry?.audio, keepExistingAudio {
-                        existingAudioBar(existingAudio)
-                    }
-
-                    if appState.audioRecorder.permissionDenied {
-                        micPermissionNotice
-                    }
-
-                    if !keptImages.isEmpty || !pendingImages.isEmpty {
-                        attachmentsGallery
-                    }
-                }
-                .padding(.horizontal, 28)
-                .padding(.bottom, (appState.audioRecorder.isRecording || hasAudioAttached || !keptImages.isEmpty || !pendingImages.isEmpty || appState.audioRecorder.permissionDenied) ? 14 : 0)
+                floatingStudioBar
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 16)
             }
-            .frame(maxWidth: 780, maxHeight: .infinity)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .strokeBorder(MiFelTheme.accent, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
@@ -111,10 +138,6 @@ struct EntryEditorView: View {
             .onDrop(of: [.fileURL, .image], isTargeted: $isDropTargeted) { providers in
                 handleDrop(providers: providers)
             }
-
-            Divider().overlay(MiFelTheme.subtleBorder)
-
-            bottomStudioToolbar
         }
         .background(MiFelTheme.canvas)
         .onAppear {
@@ -133,6 +156,13 @@ struct EntryEditorView: View {
         .onChange(of: appState.toggleRecordTick) { _, _ in
             toggleRecording()
         }
+        .confirmationDialog("放弃未保存的内容？", isPresented: $showDiscardAlert, titleVisibility: .visible) {
+            Button("放弃并返回", role: .destructive) {
+                discardPendingTempAudio()
+                appState.closeEditor()
+            }
+            Button("继续编辑", role: .cancel) {}
+        }
     }
 
     // MARK: - Top Header
@@ -141,8 +171,7 @@ struct EntryEditorView: View {
         HStack(spacing: 12) {
             if hasAnyEntriesInCurrentView || session.isEditingExisting {
                 Button {
-                    discardPendingTempAudio()
-                    appState.closeEditor()
+                    attemptCloseEditor()
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "chevron.left")
@@ -151,8 +180,8 @@ struct EntryEditorView: View {
                             .font(.system(size: 12.5, weight: .medium))
                     }
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5.5)
                     .background(
                         RoundedRectangle(cornerRadius: 7, style: .continuous)
                             .fill(MiFelTheme.elevatedSurface)
@@ -165,8 +194,8 @@ struct EntryEditorView: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 8) {
                     Text(session.isEditingExisting ? "编辑随记" : MiFelTheme.formatDayTitle(targetDayKey))
-                        .font(.system(size: 16.5, weight: .semibold))
-                        .tracking(-0.2)
+                        .font(.system(size: 17, weight: .semibold))
+                        .tracking(-0.25)
                         .foregroundStyle(.primary)
 
                     if isBackfillingDate && !session.isEditingExisting {
@@ -190,6 +219,24 @@ struct EntryEditorView: View {
             }
 
             Spacer()
+
+            Button {
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.8)) {
+                    isPinned.toggle()
+                }
+            } label: {
+                Image(systemName: isPinned ? "star.fill" : "star")
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(isPinned ? MiFelTheme.accent : .secondary)
+                    .frame(width: 28, height: 28)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(isPinned ? MiFelTheme.accentSoft : MiFelTheme.elevatedSurface)
+                    )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isPinned ? "取消收藏" : "收藏置顶")
+            .help(isPinned ? "已收藏置顶" : "收藏并置顶这条随记")
 
             Button(action: save) {
                 HStack(spacing: 5) {
@@ -221,6 +268,138 @@ struct EntryEditorView: View {
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 13)
+    }
+
+    // MARK: - Subtle Mood Strip
+
+    private var moodPickerStrip: some View {
+        HStack(spacing: 6) {
+            ForEach(EntryMood.allCases) { mood in
+                let isSelected = selectedMood == mood.rawValue
+                Button {
+                    withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) {
+                        selectedMood = isSelected ? nil : mood.rawValue
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: mood.symbol)
+                            .font(.system(size: 10.5, weight: .medium))
+                        Text(mood.rawValue)
+                            .font(.system(size: 11.5, weight: isSelected ? .semibold : .regular))
+                    }
+                    .foregroundStyle(isSelected ? MiFelTheme.accent : .secondary)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(
+                        Capsule()
+                            .fill(isSelected ? MiFelTheme.accentSoft : MiFelTheme.elevatedSurface.opacity(0.75))
+                    )
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(isSelected ? MiFelTheme.accent.opacity(0.45) : .clear, lineWidth: 0.75)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+            Spacer()
+        }
+    }
+
+    // MARK: - Floating Frosted Studio Capsule
+
+    @ViewBuilder
+    private var floatingStudioBar: some View {
+        let barContent = HStack(spacing: 8) {
+            studioToolButton(
+                title: appState.audioRecorder.isRecording ? "停止" : "录音",
+                icon: appState.audioRecorder.isRecording ? "stop.fill" : "mic",
+                tint: appState.audioRecorder.isRecording ? MiFelTheme.recordingRed : .primary,
+                help: "录制语音随记 (⌘R)",
+                action: toggleRecording
+            )
+
+            studioToolButton(
+                title: "图片",
+                icon: "photo",
+                tint: .primary,
+                help: "选择本地图片（也支持直接拖入编辑区）",
+                action: pickImages
+            )
+
+            studioToolButton(
+                title: "粘贴图",
+                icon: "doc.on.clipboard",
+                tint: .primary,
+                help: "从剪贴板粘贴图片",
+                action: pasteImageFromClipboard
+            )
+
+            Divider()
+                .frame(height: 16)
+                .opacity(0.45)
+
+            HStack(spacing: 5) {
+                Image(systemName: "number")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                TextField("标签（空格分隔）", text: $manualTagsInput)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                    .frame(width: 136)
+            }
+            .padding(.horizontal, 6)
+
+            let charCount = text.trimmingCharacters(in: .whitespacesAndNewlines).count
+            if charCount > 0 {
+                Divider()
+                    .frame(height: 16)
+                    .opacity(0.45)
+                Text("\(charCount) 字")
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .padding(.trailing, 4)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+
+        if #available(macOS 26.0, *) {
+            barContent
+                .glassEffect(.regular, in: .capsule)
+                .shadow(color: .black.opacity(0.08), radius: 12, y: 4)
+        } else {
+            barContent
+                .background(
+                    Capsule()
+                        .fill(.ultraThinMaterial)
+                        .shadow(color: .black.opacity(0.10), radius: 12, y: 4)
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(MiFelTheme.subtleBorder, lineWidth: 0.75)
+                )
+        }
+    }
+
+    private func studioToolButton(title: String, icon: String, tint: Color, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 12, weight: .medium))
+                Text(title)
+                    .font(.system(size: 12, weight: .medium))
+            }
+            .foregroundStyle(tint)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(
+                Capsule()
+                    .fill(MiFelTheme.hoverSurface)
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(help)
     }
 
     // MARK: - Media & Recording Subviews
@@ -410,85 +589,16 @@ struct EntryEditorView: View {
         .offset(x: 5, y: -5)
     }
 
-    // MARK: - Bottom Studio Toolbar
-
-    private var bottomStudioToolbar: some View {
-        HStack(spacing: 12) {
-            toolButton(
-                title: appState.audioRecorder.isRecording ? "停止录音" : "录音",
-                icon: appState.audioRecorder.isRecording ? "stop.circle.fill" : "mic",
-                tint: appState.audioRecorder.isRecording ? MiFelTheme.recordingRed : .primary,
-                help: "录制语音随记 (⌘R)",
-                action: toggleRecording
-            )
-
-            toolButton(
-                title: "图片",
-                icon: "photo",
-                tint: .primary,
-                help: "选择本地图片（也可直接拖入编辑区）",
-                action: pickImages
-            )
-
-            toolButton(
-                title: "粘贴图",
-                icon: "doc.on.clipboard",
-                tint: .primary,
-                help: "从剪贴板粘贴图片",
-                action: pasteImageFromClipboard
-            )
-
-            HStack(spacing: 5) {
-                Image(systemName: "number")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-                TextField("附加标签（空格分隔）", text: $manualTagsInput)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12))
-                    .frame(width: 150)
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(MiFelTheme.elevatedSurface)
-            )
-
-            Spacer()
-
-            let charCount = text.trimmingCharacters(in: .whitespacesAndNewlines).count
-            if charCount > 0 {
-                Text("\(charCount) 字")
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(.tertiary)
-            }
-        }
-        .padding(.horizontal, 24)
-        .padding(.vertical, 10)
-        .background(MiFelTheme.canvas)
-    }
-
-    private func toolButton(title: String, icon: String, tint: Color, help: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: icon)
-                    .font(.system(size: 12, weight: .medium))
-                Text(title)
-                    .font(.system(size: 12, weight: .medium))
-            }
-            .foregroundStyle(tint)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(MiFelTheme.elevatedSurface)
-            )
-        }
-        .buttonStyle(.plain)
-        .help(help)
-    }
-
     // MARK: - Actions
+
+    private func attemptCloseEditor() {
+        if hasUnsavedChanges {
+            showDiscardAlert = true
+        } else {
+            discardPendingTempAudio()
+            appState.closeEditor()
+        }
+    }
 
     private func loadFromSession() {
         discardPendingTempAudio()
@@ -497,11 +607,15 @@ struct EntryEditorView: View {
         case .newEntry:
             text = ""
             manualTagsInput = ""
+            isPinned = false
+            selectedMood = nil
             keepExistingAudio = false
             keptImages = []
         case .editEntry(let entry):
             text = entry.text
             manualTagsInput = entry.manualTags.joined(separator: " ")
+            isPinned = entry.isPinned
+            selectedMood = entry.mood
             keepExistingAudio = entry.audio != nil
             keptImages = entry.images
         }
@@ -608,7 +722,9 @@ struct EntryEditorView: View {
                 text: text,
                 manualTags: parsedTags,
                 pendingAudio: pendingAudio,
-                pendingImages: pendingImages
+                pendingImages: pendingImages,
+                isPinned: isPinned,
+                mood: selectedMood
             )
         case .editEntry(let original):
             ok = appState.updateEntry(
@@ -618,7 +734,9 @@ struct EntryEditorView: View {
                 keepAudio: keepExistingAudio,
                 newAudio: pendingAudio,
                 keptImages: keptImages,
-                addedImages: pendingImages
+                addedImages: pendingImages,
+                isPinned: isPinned,
+                mood: .some(selectedMood)
             )
         }
 

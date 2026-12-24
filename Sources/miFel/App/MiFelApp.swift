@@ -44,7 +44,6 @@ final class MiFelAppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        // Ask SwiftUI's Window("miFel", id: "main") scene to present/recreate cleanly first
         openMainWindowAction?()
 
         DispatchQueue.main.async { [weak self] in
@@ -59,8 +58,6 @@ final class MiFelAppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-/// Captures a weak reference to the backing NSWindow of the main SwiftUI Window scene
-/// without replacing SwiftUI's internal NSWindowDelegate.
 private struct MainWindowAccessor: NSViewRepresentable {
     let onResolve: (NSWindow) -> Void
 
@@ -128,16 +125,36 @@ struct MiFelApp: App {
                 }
                 .keyboardShortcut("t", modifiers: .command)
 
+                Button("前一天") {
+                    appDelegate.showMainWindow()
+                    appState.shiftSelectedDay(by: -1)
+                }
+                .keyboardShortcut("[", modifiers: .command)
+
+                Button("后一天") {
+                    appDelegate.showMainWindow()
+                    appState.shiftSelectedDay(by: 1)
+                }
+                .keyboardShortcut("]", modifiers: .command)
+
+                Divider()
+
                 Button("全库搜索") {
                     appDelegate.showMainWindow()
                     appState.focusSearchTick += 1
                 }
                 .keyboardShortcut("f", modifiers: .command)
+
+                Button("导出为 Markdown...") {
+                    appDelegate.showMainWindow()
+                    appState.exportCurrentViewAsMarkdown()
+                }
+                .keyboardShortcut("e", modifiers: .command)
             }
 
             CommandGroup(after: .sidebar) {
                 Button("切换日程与计划栏") {
-                    withAnimation(.easeInOut(duration: 0.16)) {
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
                         appState.showInspector.toggle()
                     }
                 }
@@ -152,6 +169,14 @@ struct MiFelApp: App {
                 Divider()
             }
         }
+
+        MenuBarExtra("miFel", systemImage: "book.pages") {
+            MenuBarQuickCaptureView {
+                appDelegate.showMainWindow()
+            }
+            .environment(appState)
+        }
+        .menuBarExtraStyle(.window)
 
         Settings {
             SettingsView()

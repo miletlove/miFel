@@ -2,10 +2,12 @@ import AppKit
 import Foundation
 import MiFelCore
 import Observation
+import UniformTypeIdentifiers
 
 enum SidebarDestination: Hashable {
     case day(String)
     case allEntries
+    case pinned
     case mediaOnly
     case tag(String)
 }
@@ -48,6 +50,26 @@ struct CalendarEventDraft: Identifiable {
     var title: String
     var date: Date
     var notes: String
+}
+
+enum EntryMood: String, CaseIterable, Identifiable {
+    case focused = "专注"
+    case calm = "平静"
+    case happy = "开心"
+    case inspired = "灵感"
+    case tired = "疲惫"
+
+    var id: String { rawValue }
+
+    var symbol: String {
+        switch self {
+        case .focused: return "scope"
+        case .calm: return "leaf"
+        case .happy: return "sun.max"
+        case .inspired: return "sparkles"
+        case .tired: return "moon"
+        }
+    }
 }
 
 @Observable
@@ -114,7 +136,6 @@ final class AppState {
         reloadVault()
         refreshCalendarEvents()
 
-        // If today has no entries yet, land directly in the spacious full-canvas editor so the center never feels empty
         if !entries.contains(where: { $0.dayKey == initialTodayKey }) {
             self.activeEditor = .newEntry(dayKey: initialTodayKey)
         }
@@ -180,13 +201,23 @@ final class AppState {
         switch selectedDestination {
         case .day(let dayKey):
             return entries.filter { $0.dayKey == dayKey }
+                .sorted { lhs, rhs in
+                    if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
+                    return VaultStore.entrySort(lhs, rhs)
+                }
         case .allEntries:
             return entries
+        case .pinned:
+            return entries.filter(\.isPinned)
         case .mediaOnly:
             return entries.filter { $0.audio != nil || !$0.images.isEmpty }
         case .tag(let tag):
             return entries.filter { $0.allTags.contains(tag) }
         }
+    }
+
+    var pinnedCount: Int {
+        entries.filter(\.isPinned).count
     }
 
     var groupedVisibleEntries: [(dayKey: String, items: [Entry])] {
@@ -278,13 +309,17 @@ final class AppState {
         if audioRecorder.isRecording {
             audioRecorder.cancelRecording()
         }
-        // Empty day opens straight into the full-canvas editor; populated day shows its clean timeline
         if entries.contains(where: { $0.dayKey == key }) {
             activeEditor = nil
         } else {
             activeEditor = .newEntry(dayKey: key)
         }
         refreshCalendarEvents()
+    }
+
+    func shiftSelectedDay(by days: Int) {
+        guard let shifted = Calendar.current.date(byAdding: .day, value: days, to: activeContextDate) else { return }
+        selectDate(shifted)
     }
 
     func goToToday() {
@@ -358,7 +393,9 @@ final class AppState {
         text: String,
         manualTags: [String],
         pendingAudio: PendingAudioClip?,
-        pendingImages: [PendingImageClip]
+        pendingImages: [PendingImageClip],
+        isPinned: Bool = false,
+        mood: String? = nil
     ) -> Bool {
         let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedText.isEmpty || pendingAudio != nil || !pendingImages.isEmpty else { return false }
@@ -402,7 +439,9 @@ final class AppState {
                 text: trimmedText,
                 manualTags: combinedManualTags,
                 audio: audioAttachment,
-                images: imageAttachments
+                images: imageAttachments,
+                isPinned: isPinned,
+                mood: mood
             )
             try store.saveEntry(entry)
 
@@ -430,7 +469,9 @@ final class AppState {
         keepAudio: Bool,
         newAudio: PendingAudioClip? = nil,
         keptImages: [ImageAttachment],
-        addedImages: [PendingImageClip]
+        addedImages: [PendingImageClip],
+        isPinned: Bool? = nil,
+        mood: String?? = nil
     ) -> Bool {
         if (!keepAudio || newAudio != nil), audioPlayer.playingEntryID == original.id {
             audioPlayer.stop()
@@ -470,6 +511,8 @@ final class AppState {
             updated.manualTags = newManualTags
             updated.audio = finalAudio
             updated.images = finalImages
+            if let isPinned { updated.isPinned = isPinned }
+            if let mood { updated.mood = mood }
             updated.updatedAt = Date()
             updated.kind = Entry.inferredKind(text: updated.text, audio: updated.audio, images: updated.images)
 
@@ -490,6 +533,21 @@ final class AppState {
         }
     }
 
+    func togglePin(_ entry: Entry) {
+        var updated = entry
+        updated.isPinned.toggle()
+        updated.updatedAt = Date()
+        do {
+            try store.saveEntry(updated)
+            if let idx = entries.firstIndex(where: { $0.id == entry.id }) {
+                entries[idx] = updated
+            }
+            showTemporaryNotice(updated.isPinned ? "已收藏并置顶" : "已取消收藏")
+        } catch {
+            showTemporaryNotice("更新收藏失败：\(error.localizedDescription)")
+        }
+    }
+
     func deleteEntry(_ entry: Entry) {
         if audioPlayer.playingEntryID == entry.id {
             audioPlayer.stop()
@@ -507,6 +565,54 @@ final class AppState {
 
     func mediaURL(for relativePath: String) -> URL {
         store.resolveMediaURL(relativePath: relativePath)
+    }
+
+    // MARK: - Quick Capture & Export
+
+    func addQuickNoteFromMenuBar(_ text: String) {
+        _ = addEntry(dayKey: todayKey, text: text, manualTags: [], pendingAudio: nil, pendingImages: [])
+    }
+
+    func addQuickPlanFromMenuBar(_ title: String) {
+        let cleaned = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        let item = PlanItem(title: cleaned, scope: .daily, dateKey: todayKey)
+        plans.append(item)
+        persistPlans()
+        showTemporaryNotice("已添加到今日计划")
+    }
+
+    func exportCurrentViewAsMarkdown() {
+        let exportTitle: String
+        let suggestedName: String
+        let exportEntries: [Entry]
+        let exportPlans: [PlanItem]
+
+        if case .day(let key) = selectedDestination, !isSearching {
+            exportTitle = "miFel · \(key)"
+            suggestedName = "miFel-\(key).md"
+            exportEntries = entries.filter { $0.dayKey == key }
+            exportPlans = plans.filter { $0.scope == .daily && $0.dateKey == key }
+        } else {
+            exportTitle = "miFel 随记导出"
+            suggestedName = "miFel-\(todayKey).md"
+            exportEntries = visibleEntries
+            exportPlans = activeDailyPlans + activeWeeklyPlans
+        }
+
+        let content = MarkdownExporter.export(title: exportTitle, entries: exportEntries, plans: exportPlans)
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
+        panel.nameFieldStringValue = suggestedName
+        panel.prompt = "导出 Markdown"
+        if panel.runModal() == .OK, let url = panel.url {
+            do {
+                try content.write(to: url, atomically: true, encoding: .utf8)
+                showTemporaryNotice("已导出至 \(url.lastPathComponent)")
+            } catch {
+                showTemporaryNotice("导出失败：\(error.localizedDescription)")
+            }
+        }
     }
 
     // MARK: - Plans
@@ -533,6 +639,13 @@ final class AppState {
         guard let idx = plans.firstIndex(where: { $0.id == plan.id }) else { return }
         plans[idx].isCompleted.toggle()
         plans[idx].completedAt = plans[idx].isCompleted ? Date() : nil
+        persistPlans()
+    }
+
+    func updatePlanTitle(_ plan: PlanItem, newTitle: String) {
+        let cleaned = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, let idx = plans.firstIndex(where: { $0.id == plan.id }) else { return }
+        plans[idx].title = cleaned
         persistPlans()
     }
 

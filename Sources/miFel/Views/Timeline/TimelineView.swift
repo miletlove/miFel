@@ -14,6 +14,8 @@ struct TimelineView: View {
             return MiFelTheme.formatDayTitle(dayKey)
         case .allEntries:
             return "全部随记"
+        case .pinned:
+            return "收藏"
         case .mediaOnly:
             return "语音与图片"
         case .tag(let tag):
@@ -21,20 +23,27 @@ struct TimelineView: View {
         }
     }
 
+    private var isDayView: Bool {
+        if appState.isSearching { return false }
+        if case .day = appState.selectedDestination { return true }
+        return false
+    }
+
     private var showsDateGroupHeaders: Bool {
-        if appState.isSearching { return true }
-        if case .day = appState.selectedDestination { return false }
-        return true
+        !isDayView
     }
 
     var body: some View {
         Group {
             if let session = appState.activeEditor, !appState.isSearching {
                 EntryEditorView(session: session)
+                    .transition(.opacity)
             } else {
                 timelineContent
+                    .transition(.opacity)
             }
         }
+        .animation(.spring(response: 0.24, dampingFraction: 0.88), value: appState.activeEditor != nil)
         .frame(minWidth: 460)
         .background(MiFelTheme.canvas)
         .onChange(of: appState.focusSearchTick) { _, _ in
@@ -51,9 +60,19 @@ struct TimelineView: View {
         @Bindable var state = appState
 
         return VStack(spacing: 0) {
-            // NeoRead-style clean flat header
-            HStack(spacing: 12) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
+            HStack(spacing: 10) {
+                HStack(alignment: .center, spacing: 8) {
+                    if isDayView {
+                        HStack(spacing: 2) {
+                            dayStepButton(icon: "chevron.left", help: "前一天 (⌘[)") {
+                                appState.shiftSelectedDay(by: -1)
+                            }
+                            dayStepButton(icon: "chevron.right", help: "后一天 (⌘])") {
+                                appState.shiftSelectedDay(by: 1)
+                            }
+                        }
+                    }
+
                     Text(headerTitle)
                         .font(.system(size: 19, weight: .semibold))
                         .tracking(-0.3)
@@ -77,16 +96,17 @@ struct TimelineView: View {
                         .textFieldStyle(.plain)
                         .font(.system(size: 12.5))
                         .focused($isSearchFocused)
-                        .frame(width: 175)
+                        .frame(width: 168)
                     if !appState.searchText.isEmpty {
                         Button {
                             appState.searchText = ""
                         } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 12))
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10, weight: .bold))
                                 .foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("清空搜索")
                     }
                 }
                 .padding(.horizontal, 10)
@@ -95,6 +115,22 @@ struct TimelineView: View {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(MiFelTheme.elevatedSurface)
                 )
+
+                Button {
+                    appState.exportCurrentViewAsMarkdown()
+                } label: {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(MiFelTheme.elevatedSurface)
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("导出为 Markdown")
+                .help("导出当前视图为 Markdown (⌘E)")
 
                 Button {
                     appState.openNewEntryEditor()
@@ -164,15 +200,33 @@ struct TimelineView: View {
         }
     }
 
+    private func dayStepButton(icon: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 24, height: 24)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(MiFelTheme.elevatedSurface)
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(help)
+        .help(help)
+    }
+
     private var emptyState: some View {
         VStack(spacing: 14) {
-            Image(systemName: appState.isSearching ? "magnifyingglass" : "square.and.pencil")
+            Image(systemName: appState.isSearching ? "magnifyingglass" : (appState.selectedDestination == .pinned ? "star" : "square.and.pencil"))
                 .font(.system(size: 28, weight: .light))
                 .foregroundStyle(.tertiary)
-            Text(appState.isSearching ? "没有找到匹配的随记" : "这里还没有记录")
+            Text(appState.isSearching
+                 ? "没有找到匹配的随记"
+                 : (appState.selectedDestination == .pinned ? "还没有收藏的随记" : "这里还没有记录"))
                 .font(.system(size: 14.5, weight: .medium))
                 .foregroundStyle(.secondary)
-            if !appState.isSearching {
+            if !appState.isSearching && appState.selectedDestination != .pinned {
                 Button {
                     appState.openNewEntryEditor()
                 } label: {
