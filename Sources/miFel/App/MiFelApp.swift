@@ -2,6 +2,9 @@ import AppKit
 import SwiftUI
 
 final class MiFelAppDelegate: NSObject, NSApplicationDelegate {
+    weak var mainWindow: NSWindow?
+    var openMainWindowAction: (() -> Void)?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
@@ -10,11 +13,80 @@ final class MiFelAppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
     }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            Task { @MainActor in
+                self.showMainWindow()
+            }
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        return true
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        let hasAnyVisibleWindow = NSApp.windows.contains { $0.isVisible && $0.canBecomeKey }
+        if !hasAnyVisibleWindow {
+            Task { @MainActor in
+                self.showMainWindow()
+            }
+        }
+    }
+
+    @MainActor
+    func showMainWindow() {
+        NSApp.activate(ignoringOtherApps: true)
+
+        if let window = mainWindow, window.isMiniaturized {
+            window.deminiaturize(nil)
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
+
+        // Ask SwiftUI's Window("miFel", id: "main") scene to present/recreate cleanly first
+        openMainWindowAction?()
+
+        DispatchQueue.main.async { [weak self] in
+            NSApp.activate(ignoringOtherApps: true)
+            if let window = self?.mainWindow ?? NSApp.windows.first(where: { $0.canBecomeMain }) {
+                if window.isMiniaturized {
+                    window.deminiaturize(nil)
+                }
+                window.makeKeyAndOrderFront(nil)
+            }
+        }
+    }
+}
+
+/// Captures a weak reference to the backing NSWindow of the main SwiftUI Window scene
+/// without replacing SwiftUI's internal NSWindowDelegate.
+private struct MainWindowAccessor: NSViewRepresentable {
+    let onResolve: (NSWindow) -> Void
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async {
+            if let window = view.window {
+                onResolve(window)
+            }
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async {
+            if let window = nsView.window {
+                onResolve(window)
+            }
+        }
+    }
 }
 
 @main
 struct MiFelApp: App {
     @NSApplicationDelegateAdaptor(MiFelAppDelegate.self) private var appDelegate
+    @Environment(\.openWindow) private var openWindow
     @State private var appState = AppState()
 
     var body: some Scene {
@@ -23,17 +95,27 @@ struct MiFelApp: App {
                 .environment(appState)
                 .frame(minWidth: 900, minHeight: 580)
                 .tint(MiFelTheme.brandInk)
+                .background(
+                    MainWindowAccessor { window in
+                        appDelegate.mainWindow = window
+                        appDelegate.openMainWindowAction = { [openWindow] in
+                            openWindow(id: "main")
+                        }
+                    }
+                )
         }
         .defaultSize(width: 1120, height: 720)
         .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("新建随记") {
+                    appDelegate.showMainWindow()
                     appState.openNewEntryEditor()
                 }
                 .keyboardShortcut("n", modifiers: .command)
 
                 Button("开始 / 停止录音") {
+                    appDelegate.showMainWindow()
                     appState.triggerQuickRecord()
                 }
                 .keyboardShortcut("r", modifiers: .command)
@@ -41,11 +123,13 @@ struct MiFelApp: App {
                 Divider()
 
                 Button("回到今天") {
+                    appDelegate.showMainWindow()
                     appState.goToToday()
                 }
                 .keyboardShortcut("t", modifiers: .command)
 
                 Button("全库搜索") {
+                    appDelegate.showMainWindow()
                     appState.focusSearchTick += 1
                 }
                 .keyboardShortcut("f", modifiers: .command)
@@ -58,6 +142,14 @@ struct MiFelApp: App {
                     }
                 }
                 .keyboardShortcut("\\", modifiers: .command)
+            }
+
+            CommandGroup(before: .windowList) {
+                Button("打开主窗口") {
+                    appDelegate.showMainWindow()
+                }
+                .keyboardShortcut("0", modifiers: .command)
+                Divider()
             }
         }
 
